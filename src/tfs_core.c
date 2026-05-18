@@ -1,3 +1,20 @@
+/* tFS - tOS Filesystem
+ * Copyright (C) 2026 tOS Contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as
+ * published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public
+ * License along with this program.  If not, see
+ * <https://www.gnu.org/licenses/>.
+ */
 #include "tfs.h"
 #include <string.h>
 #include <unistd.h>
@@ -16,7 +33,6 @@ uint32_t tfs_checksum(const void *data, uint32_t len)
 
 int sb_sync(tfs_t *fs)
 {
-    fs->sb.checksum = 0;
     fs->sb.checksum = tfs_checksum(&fs->sb, TFS_SB_CKSUM_SIZE);
     return tfs_block_write(fs, TFS_SUPERBLOCK_BLK, &fs->sb);
 }
@@ -32,6 +48,10 @@ int tfs_mount(tfs_t *fs, const char *device)
     }
 
     if (fs->sb.magic != TFS_MAGIC) {
+        close(fs->fd); return -1;
+    }
+
+    if (tfs_checksum(&fs->sb, TFS_SB_CKSUM_SIZE) != fs->sb.checksum) {
         close(fs->fd); return -1;
     }
 
@@ -83,31 +103,33 @@ int tfs_format(const char *device, uint64_t blocks, const char *volume)
     sb.mount_time = 0;
 
     if (volume) {
-        int i = 0;
-        while (volume[i] && i < TFS_MAX_VOLUME - 1) {
-            sb.volume[i] = volume[i]; i++;
-        }
+        size_t vlen = strlen(volume);
+        if (vlen >= TFS_MAX_VOLUME) vlen = TFS_MAX_VOLUME - 1;
+        memcpy(sb.volume, volume, vlen);
     }
 
-    lseek(fd, 0, SEEK_SET);
-
     sb.checksum = tfs_checksum(&sb, TFS_SB_CKSUM_SIZE);
-    lseek(fd, TFS_SUPERBLOCK_BLK * TFS_BLOCK_SIZE, SEEK_SET);
-    write(fd, &sb, sizeof(sb));
+    if (pwrite(fd, &sb, sizeof(sb), TFS_SUPERBLOCK_BLK * TFS_BLOCK_SIZE) != sizeof(sb)) {
+        close(fd); return -1;
+    }
 
     uint8_t *imap = calloc(TFS_BLOCK_SIZE, 1);
+    if (!imap) { close(fd); return -1; }
     for (uint32_t i = 0; i < 3; i++)
         imap[i / 8] |= (1 << (i % 8));
-    lseek(fd, TFS_INODE_BMP_BLK * TFS_BLOCK_SIZE, SEEK_SET);
-    write(fd, imap, TFS_BLOCK_SIZE);
+    if (pwrite(fd, imap, TFS_BLOCK_SIZE, TFS_INODE_BMP_BLK * TFS_BLOCK_SIZE) != TFS_BLOCK_SIZE) {
+        free(imap); close(fd); return -1;
+    }
     free(imap);
 
     uint8_t *bmap = calloc(bmp_blocks * TFS_BLOCK_SIZE, 1);
+    if (!bmap) { close(fd); return -1; }
     uint32_t data_start = sb.inode_table_blk + inode_blocks;
     for (uint32_t i = 0; i < data_start; i++)
         bmap[i / 8] |= (1 << (i % 8));
-    lseek(fd, TFS_BLOCK_BMP_BLK * TFS_BLOCK_SIZE, SEEK_SET);
-    write(fd, bmap, bmp_blocks * TFS_BLOCK_SIZE);
+    if (pwrite(fd, bmap, bmp_blocks * TFS_BLOCK_SIZE, TFS_BLOCK_BMP_BLK * TFS_BLOCK_SIZE) != (ssize_t)(bmp_blocks * TFS_BLOCK_SIZE)) {
+        free(bmap); close(fd); return -1;
+    }
     free(bmap);
 
     tfs_inode_t root;
@@ -120,8 +142,12 @@ int tfs_format(const char *device, uint64_t blocks, const char *volume)
     root.blocks = 0;
     root.ctime = root.mtime = root.atime = time(NULL);
 
-    lseek(fd, (data_start * TFS_BLOCK_SIZE) + (TFS_ROOT_INODE - 1) * TFS_INODE_SIZE, SEEK_SET);
-    write(fd, &root, sizeof(root));
+    uint32_t root_data_blk = data_start;
+
+    if (pwrite(fd, &root, sizeof(root),
+        (off_t)data_start * TFS_BLOCK_SIZE + (TFS_ROOT_INODE - 1) * TFS_INODE_SIZE) != sizeof(root)) {
+        close(fd); return -1;
+    }
 
     tfs_dentry_t dot;
     memset(&dot, 0, sizeof(dot));
@@ -144,21 +170,24 @@ int tfs_format(const char *device, uint64_t blocks, const char *volume)
     memcpy(dir_block, &dot, sizeof(tfs_dentry_t));
     memcpy(dir_block + sizeof(tfs_dentry_t), &dotdot, sizeof(tfs_dentry_t));
 
-    uint32_t root_data_blk = data_start;
-    lseek(fd, data_start * TFS_BLOCK_SIZE, SEEK_SET);
-    write(fd, dir_block, TFS_BLOCK_SIZE);
+    if (pwrite(fd, dir_block, TFS_BLOCK_SIZE, (off_t)data_start * TFS_BLOCK_SIZE) != TFS_BLOCK_SIZE) {
+        close(fd); return -1;
+    }
 
     root.size = sizeof(tfs_dentry_t) * 2;
     root.blocks = 1;
     root.u.ptr.direct[0] = root_data_blk;
-    lseek(fd, (data_start * TFS_BLOCK_SIZE) + (TFS_ROOT_INODE - 1) * TFS_INODE_SIZE, SEEK_SET);
-    write(fd, &root, sizeof(root));
+    if (pwrite(fd, &root, sizeof(root),
+        (off_t)data_start * TFS_BLOCK_SIZE + (TFS_ROOT_INODE - 1) * TFS_INODE_SIZE) != sizeof(root)) {
+        close(fd); return -1;
+    }
 
     sb.free_blocks = blocks - data_start - 1;
     sb.free_inodes = TFS_MAX_INODES - 3;
     sb.checksum = tfs_checksum(&sb, TFS_SB_CKSUM_SIZE);
-    lseek(fd, TFS_SUPERBLOCK_BLK * TFS_BLOCK_SIZE, SEEK_SET);
-    write(fd, &sb, sizeof(sb));
+    if (pwrite(fd, &sb, sizeof(sb), TFS_SUPERBLOCK_BLK * TFS_BLOCK_SIZE) != sizeof(sb)) {
+        close(fd); return -1;
+    }
 
     close(fd);
     return 0;

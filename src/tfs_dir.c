@@ -1,3 +1,20 @@
+/* tFS - tOS Filesystem
+ * Copyright (C) 2026 tOS Contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as
+ * published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public
+ * License along with this program.  If not, see
+ * <https://www.gnu.org/licenses/>.
+ */
 #include "tfs.h"
 #include <string.h>
 #include <stdlib.h>
@@ -102,6 +119,14 @@ int tfs_unlink(tfs_t *fs, uint32_t dir_ino, const char *name)
 
     if (target.mode & (TFS_FT_DIR << 12)) {
         if (target.link_count > 2) return -1;
+        uint32_t off = 0;
+        tfs_dentry_t de;
+        while (tfs_readdir(fs, ino, &off, &de) == 0) {
+            if (de.inode && !(de.name_len == 1 && de.name[0] == '.') &&
+                !(de.name_len == 2 && de.name[0] == '.' && de.name[1] == '.')) {
+                return -1;
+            }
+        }
     }
 
     dent.inode = 0;
@@ -135,6 +160,7 @@ int tfs_mkdir(tfs_t *fs, uint32_t parent_ino, const char *name)
     tfs_inode_read(fs, ino, &inode);
     inode.mode = (TFS_FT_DIR << 12) | (TFS_PERM_RWX << 6) | TFS_PERM_RWX;
     inode.link_count = 2;
+    inode.ctime = inode.mtime = inode.atime = time(NULL);
     tfs_inode_write(fs, ino, &inode);
 
     tfs_dentry_t dot;
@@ -177,8 +203,8 @@ int tfs_creat(tfs_t *fs, uint32_t dir_ino, const char *name)
     tfs_inode_read(fs, ino, &inode);
     inode.mode = (TFS_FT_FILE << 12) | (TFS_PERM_RW << 6) | TFS_PERM_RW;
     inode.link_count = 1;
+    inode.ctime = inode.mtime = inode.atime = time(NULL);
     tfs_inode_write(fs, ino, &inode);
-
     tfs_link(fs, dir_ino, name, ino, TFS_FT_FILE);
     return ino;
 }
@@ -192,6 +218,7 @@ int tfs_symlink(tfs_t *fs, uint32_t dir_ino, const char *name, const char *targe
     tfs_inode_read(fs, ino, &inode);
     inode.mode = (TFS_FT_SYMLINK << 12) | TFS_PERM_RWX;
     inode.link_count = 1;
+    inode.ctime = inode.mtime = inode.atime = time(NULL);
 
     uint32_t tlen = strlen(target);
     if (tlen <= TFS_INLINE_MAX) {

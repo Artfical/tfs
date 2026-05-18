@@ -1,7 +1,25 @@
+/* tFS - tOS Filesystem
+ * Copyright (C) 2026 tOS Contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as
+ * published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public
+ * License along with this program.  If not, see
+ * <https://www.gnu.org/licenses/>.
+ */
 #ifndef TFS_H
 #define TFS_H
 
 #include <stdint.h>
+#include <stddef.h>
 
 #define TFS_MAGIC          0x54465301
 #define TFS_BLOCK_SIZE     4096
@@ -18,7 +36,7 @@
 #define TFS_INLINE_MAX     60
 #define TFS_MAX_INODES     65536
 #define TFS_ROOT_INODE     2
-#define TFS_SB_CKSUM_SIZE  148
+#define TFS_SB_CKSUM_SIZE  144
 
 enum tfs_state {
     TFS_STATE_CLEAN = 0,
@@ -91,6 +109,11 @@ typedef struct __attribute__((packed)) tfs_dentry {
     uint8_t  file_type;
     char     name[TFS_MAX_NAME];
 } tfs_dentry_t;
+
+/* compile-time size assertions */
+typedef char _tfs_size_sb[sizeof(tfs_superblock_t) == TFS_BLOCK_SIZE ? 1 : -1];
+typedef char _tfs_size_inode[sizeof(tfs_inode_t) == TFS_INODE_SIZE ? 1 : -1];
+typedef char _tfs_size_ino_per_blk[(TFS_BLOCK_SIZE / TFS_INODE_SIZE) == TFS_INODES_PER_BLK ? 1 : -1];
 
 typedef struct tfs {
     tfs_superblock_t sb;
