@@ -1,0 +1,5 @@
+*.o
+*.a
+mkfs.tfs
+tfs-fuse
+test.img
